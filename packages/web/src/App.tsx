@@ -18,6 +18,7 @@ import { MusicPlayer } from './MusicPlayer';
 import { DIFFICULTY_KEYS, VARIANT_KEYS, detectLang, translator, type Lang, type MessageKey } from './i18n';
 import OnlineGame from './OnlineGame';
 import { loadSession } from './onlineHelpers';
+import { isCaptured, useMoveAnimation } from './useMoveAnimation';
 import './App.css';
 
 
@@ -51,6 +52,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [moves, setMoves] = useState<MoveRecord[]>([]);
   const [batch, setBatch] = useState<MoveRecord[]>([]);
+  const { animation, animate, reset } = useMoveAnimation();
 
   const t = translator(lang);
 
@@ -70,6 +72,7 @@ export default function App() {
     setError(null);
     try {
       setGame(await createGame({ mode, computerSide: 'defender', difficulty, variant }));
+      reset();
       setSelected(null);
       setMoves([]);
       setBatch([]);
@@ -90,6 +93,7 @@ export default function App() {
       let view = await createGame({ mode: 'two-player', variant: game.variant ?? 'copenhagen' });
       for (const m of remaining) view = await playMove(view.id, m.from, m.to);
       setGame(view);
+      reset();
       setMoves(remaining);
       setBatch(remaining.slice(-1));
       setSelected(null);
@@ -101,7 +105,7 @@ export default function App() {
   }
 
   async function handleClick(pos: Pos) {
-    if (!game || game.status.kind !== 'ongoing' || busy) return;
+    if (!game || game.status.kind !== 'ongoing' || busy || animation) return;
     const square = game.board[pos.row][pos.col];
 
     if (selected === null) {
@@ -122,6 +126,7 @@ export default function App() {
     try {
       const next = await playMove(game.id, selected, pos);
       const added = movesOf(next);
+      animate(game.board, added, next.status.kind === 'won' && next.status.reason === 'king-captured');
       setGame(next);
       setMoves([...moves, ...added]);
       setBatch(added);
@@ -149,7 +154,7 @@ export default function App() {
       : [],
   );
 
-  const highlights = highlightsFor(batch);
+  const highlights = highlightsFor(animation ? [animation.move] : batch);
   const special = specialSquares(game?.board.length ?? 11, game?.variant);
   const canUndo = game?.mode === 'two-player';
 
@@ -207,13 +212,24 @@ export default function App() {
       {!online && game && (
         <>
           <p className="status">{statusText(game)}</p>
+          {animation && (
+            <p className="animation-info" role="status">
+              {t(animation.movingPiece === 'king' ? 'animationKing' : 'animationMove', {
+                side: t(animation.move.side),
+                from: `${animation.move.from.row},${animation.move.from.col}`,
+                to: `${animation.move.to.row},${animation.move.to.col}`,
+              })}
+              {!!animation.move.captured?.length && ` ${t('animationCapture', { count: animation.move.captured.length })}`}
+              {animation.capturedKing && ` ${t('animationKingCaptured')}`}
+            </p>
+          )}
           <div
             className="board"
             role="grid"
             aria-label={t('board')}
             style={{ '--board-size': game.board.length } as CSSProperties}
           >
-            {game.board.map((rowCells, row) =>
+            {(animation?.board ?? game.board).map((rowCells, row) =>
               rowCells.map((square, col) => {
                 const pos = { row, col };
                 const classes = ['cell'];
@@ -223,6 +239,10 @@ export default function App() {
                 if (targets.has(`${row},${col}`)) classes.push('target');
                 if (highlights.last.has(`${row},${col}`)) classes.push('last');
                 if (highlights.captured.has(`${row},${col}`)) classes.push('captured');
+                if (animation && sameCell(animation.move.to, pos)) classes.push('animation-mover');
+                if (animation?.partners.has(`${row},${col}`)) classes.push('animation-partner');
+                if (isCaptured(animation, pos) || (animation?.capturedKing && sameCell(animation.capturedKing, pos))) classes.push('animation-victim');
+                if (isCaptured(animation, pos) && animation?.phase === 'capture') classes.push('animation-capture');
                 const label = t('square', { row, col });
                 return (
                   <button
@@ -231,7 +251,17 @@ export default function App() {
                     onClick={() => handleClick(pos)}
                     aria-label={square ? `${label} (${t(square as MessageKey)})` : label}
                   >
-                    {square ? SYMBOLS[square] : ''}
+                    {square && (
+                      <span
+                        key={animation && sameCell(animation.move.to, pos) ? `${animation.move.from.row},${animation.move.from.col}-${row},${col}` : 'piece'}
+                        className={animation && sameCell(animation.move.to, pos) && animation.phase === 'move' ? 'piece-moving' : undefined}
+                        style={animation && sameCell(animation.move.to, pos) ? {
+                          '--move-x': animation.move.from.col - col,
+                          '--move-y': animation.move.from.row - row,
+                          '--move-duration': animation.movingPiece === 'king' ? '1000ms' : '700ms',
+                        } as CSSProperties : undefined}
+                      >{SYMBOLS[square]}</span>
+                    )}
                   </button>
                 );
               }),
@@ -240,7 +270,7 @@ export default function App() {
           <div className="actions">
             <button
               onClick={undo}
-              disabled={busy || !canUndo || moves.length === 0}
+              disabled={busy || !!animation || !canUndo || moves.length === 0}
               title={canUndo ? undefined : t('undoUnavailable')}
             >
               {t('undo')}
@@ -260,7 +290,7 @@ export default function App() {
               </ol>
             )}
           </section>
-          {game.status.kind === 'won' && (
+          {game.status.kind === 'won' && !animation && (
             <div className="overlay" role="dialog" aria-modal="true" aria-label={t('gameOver')}>
               <div className="dialog">
                 <h2>{t('gameOver')}</h2>

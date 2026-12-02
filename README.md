@@ -4,6 +4,7 @@ Digitale Umsetzung des Wikinger-Strategiespiels Hnefatafl (Copenhagen-Regeln, 11
 
 - Zwei Spieler oder gegen den Computer (Standard: Computer spielt die Verteidiger, die Seite ist wählbar)
 - Oberfläche auf Deutsch und Englisch (Standard: Browsersprache)
+- Züge werden animiert; beim Schlagen markieren Rot die geschlagenen und Grün die beteiligten Steine. Die Animation entfällt bei aktivierter Systemeinstellung für reduzierte Bewegung.
 - Verfügbar als Web-Anwendung und als Windows-Installer
 
 ## Umgesetzte Regeln

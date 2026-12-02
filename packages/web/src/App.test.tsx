@@ -119,7 +119,10 @@ describe('App board interaction', () => {
     expect(screen.getByText('Attackers: 0,3 → 0,2 ×1')).toBeTruthy();
     expect(cell(0, 2).className).toContain('last');
     expect(cell(2, 3).className).toContain('captured');
+    expect(cell(2, 3).className).toContain('animation-victim');
+    expect(cell(2, 3).textContent).toBe('⚪');
     expect(document.querySelector('.selected')).toBeNull();
+    await waitFor(() => expect(cell(2, 3).textContent).toBe(''), { timeout: 3000 });
   });
 
   it('shows a friendly message and keeps the game when the server rejects a move', async () => {
@@ -164,9 +167,11 @@ describe('App undo', () => {
     await user.click(cell(0, 3));
     await user.click(cell(0, 2));
     await screen.findByText('Attackers: 0,3 → 0,2');
+    await waitFor(() => expect(undo.disabled).toBe(false), { timeout: 2000 });
     await user.click(cell(2, 3));
     await user.click(cell(2, 2));
     await screen.findByText('Defenders: 2,3 → 2,2');
+    await waitFor(() => expect(undo.disabled).toBe(false), { timeout: 2000 });
 
     await user.click(undo);
     await waitFor(() => expect(screen.queryByText('Defenders: 2,3 → 2,2')).toBeNull());
@@ -222,6 +227,23 @@ describe('App setup controls', () => {
 });
 
 describe('App game over', () => {
+  it('keeps the game-over dialog hidden until the final move is shown', async () => {
+    const user = userEvent.setup();
+    createGameMock.mockResolvedValue(view());
+    playMoveMock.mockResolvedValue(view({
+      board: board({ '0,2': 'attacker', '3,0': 'attacker', '2,3': 'defender', '3,3': 'king' }),
+      status: { kind: 'won', winner: 'attacker', reason: 'king-captured' },
+      playerMove: { side: 'attacker', from: { row: 0, col: 3 }, to: { row: 0, col: 2 } },
+    }));
+    render(<App />);
+    await startGame(user);
+    await user.click(cell(0, 3));
+    await user.click(cell(0, 2));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(cell(3, 3).className).toContain('animation-victim');
+    expect(await screen.findByRole('dialog', { name: 'Game over' }, { timeout: 3000 })).toBeTruthy();
+  });
+
   it('shows the dialog with the winner, blocks further moves and starts a new game', async () => {
     const user = userEvent.setup();
     const won = view({

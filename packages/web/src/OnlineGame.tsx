@@ -15,6 +15,7 @@ import {
 import { describeMove, highlightsFor, specialSquares } from './moves';
 import { VARIANT_KEYS, type MessageKey, type Translate } from './i18n';
 import { inviteLink, loadSession, parseJoinCode, saveSession, type Session } from './onlineHelpers';
+import { isCaptured, useMoveAnimation } from './useMoveAnimation';
 
 const SYMBOLS: Record<string, string> = { attacker: '⚫', defender: '⚪', king: '👑' };
 const POLL_MS = 1500;
@@ -39,6 +40,8 @@ export default function OnlineGame({ t }: { t: Translate }) {
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const { animation, animate, reset } = useMoveAnimation();
+  const viewRef = useRef<OnlineView | null>(null);
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
@@ -62,14 +65,30 @@ export default function OnlineGame({ t }: { t: Translate }) {
     saveSession(window.localStorage, null);
     setSession(null);
     setView(null);
+    viewRef.current = null;
+    reset();
     setSelected(null);
-  }, []);
+  }, [reset]);
+
+  const acceptView = useCallback((next: OnlineView) => {
+    const previous = viewRef.current;
+    if (previous && previous.code === next.code) {
+      if (next.moves.length < previous.moves.length) return;
+      if (next.moves.length > previous.moves.length) {
+        animate(previous.board, next.moves.slice(previous.moves.length), next.status.kind === 'won' && next.status.reason === 'king-captured');
+      }
+    }
+    viewRef.current = next;
+    setView(next);
+  }, [animate]);
 
   function enter(seat: OnlineSeat) {
     const next = { code: seat.view.code, token: seat.token };
     saveSession(window.localStorage, next);
     setSession(next);
-    setView(seat.view);
+    reset();
+    viewRef.current = null;
+    acceptView(seat.view);
     setSelected(null);
     window.history.replaceState(null, '', window.location.pathname);
   }
@@ -102,7 +121,7 @@ export default function OnlineGame({ t }: { t: Translate }) {
             try {
         const next = await fetchOnlineGame(session.code, session.token);
         if (cancelled) return;
-        setView(next);
+        acceptView(next);
         setOffline(false);
       } catch (e) {
         if (cancelled) return;
@@ -120,10 +139,10 @@ export default function OnlineGame({ t }: { t: Translate }) {
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [session, leave]);
+  }, [session, leave, acceptView]);
 
   async function handleClick(pos: Pos) {
-    if (!view || !session || busy || view.status.kind !== 'ongoing' || !view.opponentJoined) return;
+    if (!view || !session || busy || animation || view.status.kind !== 'ongoing' || !view.opponentJoined) return;
     const square = view.board[pos.row][pos.col];
     if (view.turn !== view.you) return;
     if (selected === null || (owns(square, view.you) && !same(selected, pos))) {
@@ -136,7 +155,7 @@ export default function OnlineGame({ t }: { t: Translate }) {
     }
     const from = selected;
     setSelected(null);
-    await run(async () => setView(await playOnlineMove(session.code, session.token, from, pos)));
+    await run(async () => acceptView(await playOnlineMove(session.code, session.token, from, pos)));
   }
 
   async function copy(link: string) {
@@ -200,7 +219,7 @@ export default function OnlineGame({ t }: { t: Translate }) {
   const targets = new Set(
     selected ? view.legalMoves.filter((m) => same(m.from, selected)).map((m) => `${m.to.row},${m.to.col}`) : [],
   );
-  const highlights = highlightsFor(view.moves.slice(-1));
+  const highlights = highlightsFor(animation ? [animation.move] : view.moves.slice(-1));
 
   let status: string;
   if (view.status.kind === 'won') {
@@ -232,13 +251,24 @@ export default function OnlineGame({ t }: { t: Translate }) {
           )}
         </>
       )}
+      {animation && (
+        <p className="animation-info" role="status">
+          {t(animation.movingPiece === 'king' ? 'animationKing' : 'animationMove', {
+            side: t(animation.move.side),
+            from: `${animation.move.from.row},${animation.move.from.col}`,
+            to: `${animation.move.to.row},${animation.move.to.col}`,
+          })}
+          {!!animation.move.captured?.length && ` ${t('animationCapture', { count: animation.move.captured.length })}`}
+          {animation.capturedKing && ` ${t('animationKingCaptured')}`}
+        </p>
+      )}
       <div
         className="board"
         role="grid"
         aria-label={t('board')}
         style={{ '--board-size': view.board.length } as CSSProperties}
       >
-        {view.board.map((rowCells, row) =>
+        {(animation?.board ?? view.board).map((rowCells, row) =>
           rowCells.map((square, col) => {
             const pos = { row, col };
             const classes = ['cell'];
@@ -248,6 +278,10 @@ export default function OnlineGame({ t }: { t: Translate }) {
             if (targets.has(`${row},${col}`)) classes.push('target');
             if (highlights.last.has(`${row},${col}`)) classes.push('last');
             if (highlights.captured.has(`${row},${col}`)) classes.push('captured');
+            if (animation && same(animation.move.to, pos)) classes.push('animation-mover');
+            if (animation?.partners.has(`${row},${col}`)) classes.push('animation-partner');
+            if (isCaptured(animation, pos) || (animation?.capturedKing && same(animation.capturedKing, pos))) classes.push('animation-victim');
+            if (isCaptured(animation, pos) && animation?.phase === 'capture') classes.push('animation-capture');
             const label = t('square', { row, col });
             return (
               <button
@@ -256,7 +290,17 @@ export default function OnlineGame({ t }: { t: Translate }) {
                 onClick={() => handleClick(pos)}
                 aria-label={square ? `${label} (${t(square as MessageKey)})` : label}
               >
-                {square ? SYMBOLS[square] : ''}
+                {square && (
+                  <span
+                    key={animation && same(animation.move.to, pos) ? `${animation.move.from.row},${animation.move.from.col}-${row},${col}` : 'piece'}
+                    className={animation && same(animation.move.to, pos) && animation.phase === 'move' ? 'piece-moving' : undefined}
+                    style={animation && same(animation.move.to, pos) ? {
+                      '--move-x': animation.move.from.col - col,
+                      '--move-y': animation.move.from.row - row,
+                      '--move-duration': animation.movingPiece === 'king' ? '1000ms' : '700ms',
+                    } as CSSProperties : undefined}
+                  >{SYMBOLS[square]}</span>
+                )}
               </button>
             );
           }),

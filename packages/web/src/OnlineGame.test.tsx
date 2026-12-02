@@ -128,6 +128,25 @@ describe('online lobby', () => {
 describe('online play', () => {
   beforeEach(() => window.localStorage.setItem('hnefatafl.online', JSON.stringify({ code: 'ABC234', token: 'tok' })));
 
+  it('animates an opponent capture once even when polling repeats the same move', async () => {
+    const after = BOARD.map((row) => [...row]);
+    after[0][3] = null;
+    after[0][2] = 'attacker';
+    after[2][3] = null;
+    const next = view({
+      board: after,
+      turn: 'defender',
+      moves: [{ side: 'attacker', from: { row: 0, col: 3 }, to: { row: 0, col: 2 }, captured: [{ row: 2, col: 3 }] }],
+    });
+    fetchMock.mockResolvedValueOnce(view()).mockResolvedValue(next);
+    render(<OnlineGame t={t} />);
+    await screen.findByText(YOUR_TURN);
+    await waitFor(() => expect(cell(2, 3).className).toContain('animation-victim'), { timeout: 2500 });
+    expect(cell(2, 3).textContent).toBe('⚪');
+    await waitFor(() => expect(cell(2, 3).textContent).toBe(''), { timeout: 3000 });
+    expect(cell(2, 3).className).not.toContain('animation-victim');
+  }, 6000);
+
   it('resumes a stored session and sends moves with the stored token', async () => {
     const user = userEvent.setup();
     playMock.mockResolvedValue(
